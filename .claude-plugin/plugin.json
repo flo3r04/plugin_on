@@ -1,0 +1,6 @@
+{
+  "name": "session-plugins",
+  "version": "0.1.0",
+  "description": "세션별로 켜져 있는 플러그인을 한 패널에서 보여줍니다",
+  "types": "./types/index.d.ts"
+}

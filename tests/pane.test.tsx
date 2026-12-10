@@ -1,0 +1,70 @@
+import { expect, test } from 'claude-code/testing'
+
+const PANE = {
+  plugin: 'session-plugins',
+  component: 'Pane',
+  requestId: 'session-plugins',
+  props: {
+    title: '세션별 플러그인',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 30 },
+    view: {},
+  },
+} as const
+
+test('다른 세션이 남긴 기록과 이 세션의 플러그인을 모두 보여준다', async ($, on) => {
+  const store: Record<string, unknown> = {
+    's:other-session-0000': {
+      id: 'other-session-0000',
+      cwd: 'C:/work/api',
+      plugins: [{ name: 'figma', scope: 'user', state: 'enabled' }],
+      seen: Date.now(),
+    },
+  }
+  on('command.register', () => ({ value: { command: 'session-plugins' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.id', () => ({ value: 'this-session-1111' }))
+  on('session.cwd', () => ({ value: 'C:/work/web' }))
+  const state: Record<string, { value: unknown; version: number }> = {}
+  on('state.get', (_, e) =>
+    (e.plugin as string) === 'engine'
+      ? {
+          value: {
+            value: [
+              { name: 'superpowers', scope: 'user', state: 'enabled' },
+              { name: 'design', scope: 'user', state: 'disabled' },
+            ],
+            version: 1,
+          },
+        }
+      : { value: state[e.key] ?? { value: undefined, version: 0 } },
+  )
+  on('state.set', (_, e) => {
+    const version = (state[e.key]?.version ?? 0) + 1
+    state[e.key] = { value: e.value, version }
+    return { value: { isSet: true, version } }
+  })
+  on('clock.now', () => ({ value: Date.now() }))
+  on('clock.every', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: Object.keys(store) }))
+  on('store.get', (_, e) => ({ value: store[e.key] }))
+  on('store.set', (_, e) => {
+    store[e.key] = e.value
+    return { value: undefined }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: 'C:/work/web', surface: 'desktop', isInteractive: true })
+
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: /superpowers/ }))?.text).toContain('●')
+    expect(await ui.find({ type: 'Text', text: /figma/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /이 세션/ })).toBeTruthy()
+    // 꺼진 플러그인은 기본으로 숨긴다
+    expect(await ui.find({ type: 'Text', text: /design/ })).toBeFalsy()
+    await ui.unmount()
+  }
+})

@@ -1,0 +1,5 @@
+{
+  "name": "plugin_on",
+  "owner": { "name": "flo3r04" },
+  "plugins": [{ "name": "session-plugins", "source": "./" }]
+}
