@@ -1,4 +1,12 @@
-export type PluginRow = { name: string; scope: string; state: 'enabled' | 'disabled' | 'failed' }
+export type PluginRow = {
+  name: string
+  scope: string
+  state: 'enabled' | 'disabled' | 'failed'
+  /** enabledPlugins 의 키 (`이름@마켓플레이스`). 없으면 이 방식으로 켜고 끌 수 없음 */
+  id?: string
+  /** 이 세션에서만 켜거나 끈 상태인지 */
+  overridden?: boolean
+}
 
 export type SessionRow = {
   id: string
@@ -8,11 +16,16 @@ export type SessionRow = {
   seen: number
 }
 
+/** 다른 세션에 보내는 켜기/끄기 요청 */
+export type ToggleRequest = { plugin: string; enabled: boolean; at: number }
+
 declare module 'claude-code' {
   interface PluginState {
     'session-plugins': {
       sessions: Shaped<SessionRow[]>
       showDisabled: boolean
+      /** 이 세션에만 적용하는 enabledPlugins 덮어쓰기 */
+      overrides: Shaped<Record<string, boolean>>
     }
   }
 }

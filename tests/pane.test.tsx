@@ -46,6 +46,7 @@ test('다른 세션이 남긴 기록과 이 세션의 플러그인을 모두 보
     state[e.key] = { value: e.value, version }
     return { value: { isSet: true, version } }
   })
+  on('settings.read', () => ({ value: { enabledPlugins: {} } }))
   on('clock.now', () => ({ value: Date.now() }))
   on('clock.every', () => ({ value: undefined }))
   on('store.keys', () => ({ value: Object.keys(store) }))
