@@ -11,8 +11,8 @@ const REQ = 'req:'
 const KO = 'ko:'
 /** 이 시간 동안 소식이 없으면 '응답 없음'으로 표시 */
 const ALIVE_MS = 3 * 60_000
-/** 이 시간이 지나면 목록에서 지움 (비정상 종료된 세션 정리) */
-const FORGET_MS = 24 * 60 * 60_000
+/** 이 시간이 지나면 목록에서 지움 (비정상 종료된 세션 정리). 살아 있는 세션은 1분마다 다시 기록한다. */
+const FORGET_MS = 10 * 60_000
 /** 이보다 오래된 켜기/끄기 요청은 버림 */
 const REQUEST_TTL_MS = 10 * 60_000
 const HEARTBEAT_MS = 60_000
@@ -39,6 +39,8 @@ const SWITCH_OFF =
 
 const shortId = (id: string) => id.slice(0, 8)
 const folderName = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd
+/** 데스크톱 앱이 미리 띄워 두는 예비 세션(`~/.claude/spares/spare-*`). 사람이 쓰는 세션이 아니다. */
+const isSpare = (cwd: string) => /[\\/]\.claude[\\/]spares[\\/]/i.test(cwd)
 
 /** 세션에 보이는 플러그인 이름을 enabledPlugins 의 키(`이름@마켓플레이스`)로 바꾼다. */
 function pluginId(name: string, keys: readonly string[]): string | undefined {
@@ -182,6 +184,10 @@ async function sessionTitle($: EngineInterface): Promise<string | undefined> {
 async function publish($: EngineInterface) {
   const id = await $.session.id()
   const cwd = await $.session.cwd()
+  if (isSpare(cwd)) {
+    await $.store.delete(PREFIX + id)
+    return
+  }
   const { value } = await $.state.get({ plugin: 'engine', key: 'plugins' })
   const enabled = ((await $.settings.read({ key: 'enabledPlugins' })) ?? {}) as Record<string, unknown>
   const keys = Object.keys(enabled)
@@ -219,7 +225,7 @@ async function refresh($: EngineInterface) {
     if (!key.startsWith(PREFIX)) continue
     const row = (await $.store.get(key)) as SessionRow | undefined
     if (!row || typeof row.seen !== 'number') continue
-    if (now - row.seen > FORGET_MS) {
+    if (now - row.seen > FORGET_MS || isSpare(row.cwd)) {
       await $.store.delete(key)
       await $.store.delete(REQ + row.id)
       continue
