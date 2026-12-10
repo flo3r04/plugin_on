@@ -6,6 +6,8 @@ export type PluginRow = {
   id?: string
   /** 이 세션에서만 켜거나 끈 상태인지 */
   overridden?: boolean
+  /** 플러그인이 하는 일, 한 문장 */
+  description?: string
 }
 
 export type SessionRow = {

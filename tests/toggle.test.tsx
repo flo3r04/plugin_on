@@ -107,3 +107,34 @@ test('다른 세션의 플러그인을 끄면 그 세션 앞으로 요청을 남
   const queue = store['req:' + OTHER] as { plugin: string; enabled: boolean }[]
   expect(queue[0]).toMatchObject({ plugin: 'figma@market', enabled: false })
 })
+
+test('토글 스위치와 마우스를 올리면 보이는 한 문장 설명을 모든 화면에서 그린다', async ($, on) => {
+  engine(on)
+  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:/Users/me' : undefined }))
+  on('fs.read', (_, e) => {
+    if (e.path.endsWith('installed_plugins.json')) {
+      return {
+        value: JSON.stringify({
+          plugins: { 'superpowers@market': [{ installPath: 'C:/plugins/superpowers' }] },
+        }),
+      }
+    }
+    if (e.path.replace(/\\/g, '/') === 'C:/plugins/superpowers/.claude-plugin/plugin.json') {
+      return {
+        value: JSON.stringify({
+          description: 'Core skills for planning and debugging. Second sentence here.',
+        }),
+      }
+    }
+    throw new Error('missing ' + e.path)
+  })
+  await $.session.start({ cwd: 'C:/work/web', surface: 'desktop', isInteractive: true })
+
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ key: `t:${ME}:superpowers@market` })).toBeTruthy()
+    const desc = await ui.find({ type: 'Text', text: /Core skills/ })
+    expect(desc?.text).toBe('Core skills for planning and debugging.')
+    await ui.unmount()
+  }
+})

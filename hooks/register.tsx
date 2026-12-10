@@ -19,12 +19,22 @@ const REFRESH_MS = 5_000
 
 // 필드 모양을 바꾸면 태그를 바꿔서 예전 값을 버린다.
 const sessions = atom({ plugin: 'session-plugins', key: 'sessions' } as const, [], {
-  shape: 'sessions-2',
+  shape: 'sessions-3',
 })
 const showDisabled = atom({ plugin: 'session-plugins', key: 'showDisabled' } as const, false)
 const overrides = atom({ plugin: 'session-plugins', key: 'overrides' } as const, {}, {
   shape: 'overrides-1',
 })
+
+// 토글 스위치 그림 (켜짐: 초록, 손잡이 오른쪽 / 꺼짐: 회색, 손잡이 왼쪽)
+const SWITCH_ON =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="20" viewBox="0 0 36 20">' +
+  '<rect width="36" height="20" rx="10" fill="#34C759"/>' +
+  '<circle cx="26" cy="10" r="8" fill="#FFFFFF"/></svg>'
+const SWITCH_OFF =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="20" viewBox="0 0 36 20">' +
+  '<rect width="36" height="20" rx="10" fill="#B8B8BD"/>' +
+  '<circle cx="10" cy="10" r="8" fill="#FFFFFF"/></svg>'
 
 const shortId = (id: string) => id.slice(0, 8)
 const folderName = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd
@@ -35,6 +45,47 @@ function pluginId(name: string, keys: readonly string[]): string | undefined {
   return keys.find(k => k.split('@')[0] === name)
 }
 
+// 플러그인 설명: 설치된 플러그인의 plugin.json 에서 첫 문장만 가져온다. 읽은 것은 기억한다.
+const descriptions = new Map<string, string>()
+
+function firstSentence(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  const m = clean.match(/^.+?[.!?。](?=\s|$)/)
+  const one = m ? m[0] : clean
+  return one.length > 160 ? one.slice(0, 157) + '…' : one
+}
+
+async function loadDescriptions($: EngineInterface, ids: readonly string[]) {
+  const missing = ids.filter(id => !descriptions.has(id))
+  if (missing.length === 0) return
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  const dir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (home ? `${home}/.claude` : undefined)
+  let installed: Record<string, { installPath?: string }[]> = {}
+  if (dir) {
+    try {
+      const text = await $.fs.read(`${dir}/plugins/installed_plugins.json`)
+      installed = (JSON.parse(text) as { plugins?: typeof installed }).plugins ?? {}
+    } catch {
+      installed = {}
+    }
+  }
+  for (const id of missing) {
+    const path = installed[id]?.[0]?.installPath
+    if (path) {
+      try {
+        const manifest = JSON.parse(await $.fs.read(`${path}/.claude-plugin/plugin.json`)) as {
+          description?: unknown
+        }
+        if (typeof manifest.description === 'string' && manifest.description.trim()) {
+          descriptions.set(id, firstSentence(manifest.description))
+        }
+      } catch {
+        // 읽지 못하면 기억하지 않고 다음 기록 때 다시 시도한다.
+      }
+    }
+  }
+}
+
 // 이 세션의 플러그인 목록을 세션들이 함께 쓰는 저장소에 기록한다.
 async function publish($: EngineInterface) {
   const id = await $.session.id()
@@ -43,13 +94,19 @@ async function publish($: EngineInterface) {
   const enabled = ((await $.settings.read({ key: 'enabledPlugins' })) ?? {}) as Record<string, unknown>
   const keys = Object.keys(enabled)
   const mine = await read($, overrides)
-  const plugins: PluginRow[] = (value ?? []).map(p => {
-    const pid = p.name === SELF ? undefined : pluginId(p.name, keys)
+  const list = value ?? []
+  const ids = list.map(p => pluginId(p.name, keys)).filter((x): x is string => x !== undefined)
+  await loadDescriptions($, ids).catch(() => undefined)
+  const plugins: PluginRow[] = list.map(p => {
+    const known = pluginId(p.name, keys)
+    const pid = p.name === SELF ? undefined : known
+    const description = known ? descriptions.get(known) : undefined
     return {
       name: p.name,
       scope: p.scope,
       state: p.state,
       ...(pid ? { id: pid, overridden: pid in mine } : {}),
+      ...(description ? { description } : {}),
     }
   })
   const row: SessionRow = { id, cwd, plugins, seen: await $.clock.now() }
@@ -179,7 +236,10 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const els = $.ui.resolve(e)
+    const { Box, Text, Button } = els
+    // 그림을 그릴 수 있는 화면은 스위치 그림, 아니면 글자 스위치로 그린다.
+    const Svg = 'Svg' in els ? els.Svg : undefined
     const list = await read($, sessions)
     const withDisabled = await read($, showDisabled)
     const mine = await read($, overrides)
@@ -200,7 +260,7 @@ export const register: Register = on => {
           )}
         </Box>
         {list.length === 0 && <Text dimColor>기록된 세션이 아직 없어요.</Text>}
-        {list.map(s => {
+        {list.map((s, i) => {
           const alive = now - s.seen < ALIVE_MS
           const shown = s.plugins.filter(
             p => withDisabled || p.state !== 'disabled' || p.overridden,
@@ -218,27 +278,56 @@ export const register: Register = on => {
                 {alive ? '실행 중' : '응답 없음'} · 켜짐 {onCount}개 / 전체 {s.plugins.length}개
               </Text>
               {shown.length === 0 && <Text dimColor>  (켜진 플러그인 없음)</Text>}
-              {shown.map(p => {
+              {shown.map((p, j) => {
                 const isOn = p.state !== 'disabled'
                 const pid = p.id
+                const tip = `d${i}-${j}`
 
                 return (
-                  <Box flexDirection="row" gap={1}>
-                    <Text
-                      dimColor={p.state === 'disabled'}
-                      color={p.state === 'failed' ? 'red' : undefined}
-                    >
-                      {'  '}
-                      {p.state === 'enabled' ? '●' : p.state === 'failed' ? '✕' : '○'} {p.name}
-                      {'  '}[{p.scope}]{p.overridden ? ' (이 세션만)' : ''}
-                    </Text>
-                    {pid !== undefined && alive && (
-                      <Button
-                        key={`t:${s.id}:${pid}`}
-                        label={isOn ? '끄기' : '켜기'}
-                        onPress={() => toggle($, s.id, pid, !isOn)}
-                      />
-                    )}
+                  <Box flexDirection="column">
+                    <Box flexDirection="row" gap={1} alignItems="center">
+                      <Text
+                        dimColor={p.state === 'disabled'}
+                        color={p.state === 'failed' ? 'red' : undefined}
+                        hover={{ scope: tip, underline: true }}
+                      >
+                        {'  '}
+                        {p.state === 'enabled' ? '●' : p.state === 'failed' ? '✕' : '○'} {p.name}
+                      </Text>
+                      <Text dimColor>
+                        [{p.scope}]{p.overridden ? ' · 이 세션만' : ''}
+                      </Text>
+                      {pid !== undefined && alive && (
+                        Svg ? (
+                          <Button
+                            key={`t:${s.id}:${pid}`}
+                            plain
+                            label={isOn ? `${p.name} 켜짐 (누르면 끄기)` : `${p.name} 꺼짐 (누르면 켜기)`}
+                            onPress={() => toggle($, s.id, pid, !isOn)}
+                          >
+                            <Svg
+                              source={isOn ? SWITCH_ON : SWITCH_OFF}
+                              alt={isOn ? '켜짐' : '꺼짐'}
+                              width={36}
+                              height={20}
+                            />
+                          </Button>
+                        ) : (
+                          <Button
+                            key={`t:${s.id}:${pid}`}
+                            plain
+                            label={isOn ? '━━● ON' : '●━━ OFF'}
+                            dimColor={!isOn}
+                            onPress={() => toggle($, s.id, pid, !isOn)}
+                          />
+                        )
+                      )}
+                    </Box>
+                    <Box display="none" hover={{ scope: tip, display: 'flex' }} paddingLeft={6}>
+                      <Text dimColor italic>
+                        {p.description ?? '설명이 없는 플러그인이에요.'}
+                      </Text>
+                    </Box>
                   </Box>
                 )
               })}
