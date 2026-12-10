@@ -56,14 +56,24 @@ test('다른 세션이 남긴 기록과 이 세션의 플러그인을 모두 보
     return { value: undefined }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  // 대화 기록 끝부분에 사람이 붙인 세션 제목이 있다.
+  const transcript =
+    '{"type":"ai-title","aiTitle":"자동 제목","sessionId":"x"}\n' +
+    '{"type":"custom-title","customTitle":"결제 \\"버그\\" 고치기","sessionId":"x"}\n'
+  on('session.info', () => ({ value: { transcriptPath: 'C:/t/x.jsonl' } }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: transcript.length, mtimeMs: 0, isLink: false } }))
+  on('fs.read', () => ({ value: transcript }))
 
   await $.session.start({ cwd: 'C:/work/web', surface: 'desktop', isInteractive: true })
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /superpowers/ }))?.text).toContain('●')
+    expect((await ui.find({ type: 'Text', text: /superpowers/ }))?.text).toBe('superpowers')
     expect(await ui.find({ type: 'Text', text: /figma/ })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: /이 세션/ })).toBeTruthy()
+    // 세션 카드 제목은 세션 제목, 없으면 폴더 이름
+    expect((await ui.find({ type: 'Text', text: /고치기/ }))?.text).toBe('결제 "버그" 고치기')
+    expect((await ui.find({ type: 'Text', text: /^api$/ }))?.text).toBe('api')
     // 꺼진 플러그인은 기본으로 숨긴다
     expect(await ui.find({ type: 'Text', text: /design/ })).toBeFalsy()
     await ui.unmount()

@@ -20,7 +20,7 @@ const REFRESH_MS = 5_000
 
 // 필드 모양을 바꾸면 태그를 바꿔서 예전 값을 버린다.
 const sessions = atom({ plugin: 'session-plugins', key: 'sessions' } as const, [], {
-  shape: 'sessions-4',
+  shape: 'sessions-5',
 })
 const showDisabled = atom({ plugin: 'session-plugins', key: 'showDisabled' } as const, false)
 const blocked = atom({ plugin: 'session-plugins', key: 'blocked' } as const, [], {
@@ -135,6 +135,47 @@ async function describeMissing($: EngineInterface, names: readonly string[], ids
   await refresh($)
 }
 
+// ── 세션 제목 ───────────────────────────────────────────────────
+
+const TITLE_RE = /"type":"(custom-title|ai-title)","(?:customTitle|aiTitle)":("(?:[^"\\]|\\.)*")/g
+const TAIL_BYTES = 256 * 1024
+let knownTitle: string | undefined
+
+/** 대화 기록에서 마지막 제목을 찾는다. 사람이 붙인 제목이 자동 제목보다 먼저다. */
+function findTitle(text: string): string | undefined {
+  let custom: string | undefined
+  let ai: string | undefined
+  for (const m of text.matchAll(TITLE_RE)) {
+    try {
+      const value = JSON.parse(m[2] ?? '""') as string
+      if (m[1] === 'custom-title') custom = value
+      else ai = value
+    } catch {
+      // 잘린 줄은 건너뛴다.
+    }
+  }
+  return (custom ?? ai)?.trim() || undefined
+}
+
+/** 이 세션의 제목: 기록 파일 끝부분을 먼저 보고, 없으면 앞부분을 본다. */
+async function sessionTitle($: EngineInterface): Promise<string | undefined> {
+  try {
+    const { transcriptPath } = await $.session.info()
+    if (!transcriptPath) return knownTitle
+    const { size } = await $.fs.stat(transcriptPath)
+    const offset = Math.max(0, size - TAIL_BYTES)
+    const tail = await $.fs.read(transcriptPath, { offset, length: size - offset })
+    const found = findTitle(tail)
+    if (found) knownTitle = found
+    else if (knownTitle === undefined && offset > 0) {
+      knownTitle = findTitle(await $.fs.read(transcriptPath, { length: Math.min(size, 4 * 1024 * 1024) }))
+    }
+  } catch {
+    // 읽지 못하면 아는 제목을 그대로 쓴다.
+  }
+  return knownTitle
+}
+
 // ── 기록과 불러오기 ─────────────────────────────────────────────
 
 // 이 세션의 플러그인 목록을 세션들이 함께 쓰는 저장소에 기록한다.
@@ -163,7 +204,8 @@ async function publish($: EngineInterface) {
       ...(ko?.text ? { description: ko.text } : {}),
     })
   }
-  const row: SessionRow = { id, cwd, plugins, seen: await $.clock.now() }
+  const title = await sessionTitle($)
+  const row: SessionRow = { id, ...(title ? { title } : {}), cwd, plugins, seen: await $.clock.now() }
   await $.store.set(PREFIX + id, row)
   const missing = plugins.filter(p => p.description === undefined).map(p => p.name)
   if (missing.length > 0) void describeMissing($, missing, ids).catch(() => undefined)
@@ -348,66 +390,118 @@ export const register: Register = on => {
     const off = await read($, blocked)
     const me = await $.session.id()
     const now = await $.clock.now()
+    const width = Math.max(30, (e.props as { bodyColumns?: number }).bodyColumns ?? 60)
+    const totalOn = list.reduce(
+      (n, s) => n + s.plugins.filter(p => p.state === 'enabled' && !p.blocked).length,
+      0,
+    )
+
+    const meter = (lit: number, all: number) => {
+      const cells = 12
+      const filled = all === 0 ? 0 : Math.round((lit / all) * cells)
+      return '▰'.repeat(filled) + '▱'.repeat(cells - filled)
+    }
 
     return (
       <Box flexDirection="column" gap={1}>
+        {/* 머리말 */}
+        <Box flexDirection="column">
+          <Box flexDirection="row" justifyContent="space-between">
+            <Text bold color="claude">
+              ◆ 세션별 플러그인
+            </Text>
+            <Text dimColor>
+              세션 {list.length} · 켜짐 {totalOn}
+            </Text>
+          </Box>
+          <Text dimColor>스위치로 그 세션에서만 끄고 켜요 · 이름에 마우스를 올리면 설명</Text>
+        </Box>
+
         <Box flexDirection="row" gap={1}>
           <Button
             key="toggle-disabled"
-            label={withDisabled ? '꺼진 플러그인 숨기기' : '꺼진 플러그인도 보기'}
+            dimColor
+            label={withDisabled ? '◐ 꺼진 것 숨기기' : '◑ 꺼진 것도 보기'}
             onPress={() => update($, showDisabled, v => !v)}
           />
-          <Button key="refresh" label="새로고침" onPress={() => refresh($)} />
+          <Button key="refresh" dimColor label="↻ 새로고침" onPress={() => refresh($)} />
           {off.length > 0 && (
-            <Button key="reset" label="이 세션 모두 다시 켜기" onPress={() => resetHere($)} />
+            <Button key="reset" variant="primary" label="⏻ 이 세션 모두 다시 켜기" onPress={() => resetHere($)} />
           )}
         </Box>
-        <Text dimColor>
-          스위치를 끄면 그 세션에서 플러그인의 스킬·도구·명령을 막아요. 플러그인 이름에 마우스를 올리면 설명이 보여요.
-        </Text>
+
         {list.length === 0 && <Text dimColor>기록된 세션이 아직 없어요.</Text>}
+
+        {/* 세션 카드 */}
         {list.map((s, i) => {
           const alive = now - s.seen < ALIVE_MS
+          const isMe = s.id === me
           const shown = s.plugins.filter(p => withDisabled || p.state !== 'disabled')
           const onCount = s.plugins.filter(p => p.state === 'enabled' && !p.blocked).length
+          const name = s.title ?? folderName(s.cwd)
 
           return (
-            <Box flexDirection="column">
-              <Text bold>
-                {s.id === me ? '▶ ' : ''}
-                {folderName(s.cwd)} · {shortId(s.id)}
-                {s.id === me ? ' (이 세션)' : ''}
-              </Text>
-              <Text dimColor>
-                {alive ? '실행 중' : '응답 없음'} · 켜짐 {onCount}개 / 전체 {s.plugins.length}개
-              </Text>
-              {shown.length === 0 && <Text dimColor>  (켜진 플러그인 없음)</Text>}
+            <Box
+              flexDirection="column"
+              borderStyle="round"
+              borderColor={isMe ? 'claude' : 'subtle'}
+              paddingX={1}
+            >
+              <Box flexDirection="row" justifyContent="space-between" gap={1}>
+                <Text bold wrap="truncate-end">
+                  {name}
+                </Text>
+                <Text color={alive ? 'success' : 'inactive'}>{alive ? '● 실행 중' : '○ 응답 없음'}</Text>
+              </Box>
+              <Box flexDirection="row" justifyContent="space-between" gap={1}>
+                <Text dimColor wrap="truncate-end">
+                  {isMe ? '이 세션 · ' : ''}#{shortId(s.id)} · {folderName(s.cwd)}
+                </Text>
+                <Text dimColor>
+                  <Text color={isMe ? 'claude' : 'suggestion'}>{meter(onCount, s.plugins.length)}</Text> {onCount}/
+                  {s.plugins.length}
+                </Text>
+              </Box>
+              <Text color="subtle">{'─'.repeat(Math.max(10, width - 6))}</Text>
+
+              {shown.length === 0 && <Text dimColor>켜진 플러그인이 없어요.</Text>}
               {shown.map((p, j) => {
                 const isOn = p.state === 'enabled' && !p.blocked
                 const tip = `d${i}-${j}`
-                const status =
+                const dot =
+                  p.state === 'failed' ? '✕' : p.state === 'disabled' ? '○' : p.blocked ? '◌' : '●'
+                const dotColor =
+                  p.state === 'failed'
+                    ? 'error'
+                    : p.state === 'disabled'
+                      ? 'inactive'
+                      : p.blocked
+                        ? 'warning'
+                        : 'success'
+                const note =
                   p.state === 'failed'
                     ? '불러오기 실패'
                     : p.state === 'disabled'
                       ? '설정에서 꺼짐'
                       : p.blocked
                         ? '이 세션에서 꺼짐'
-                        : '켜짐'
+                        : undefined
 
                 return (
                   <Box flexDirection="column">
-                    <Box flexDirection="row" gap={1} alignItems="center">
-                      <Text
-                        dimColor={!isOn}
-                        color={p.state === 'failed' ? 'red' : undefined}
-                        hover={{ scope: tip, underline: true }}
-                      >
-                        {'  '}
-                        {isOn ? '●' : p.state === 'failed' ? '✕' : '○'} {p.name}
-                      </Text>
-                      <Text dimColor>
-                        [{p.scope}] · {status}
-                      </Text>
+                    <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                      <Box flexDirection="row" gap={1} flexShrink={1}>
+                        <Text color={dotColor}>{dot}</Text>
+                        <Text
+                          dimColor={!isOn}
+                          wrap="truncate-end"
+                          hover={{ scope: tip, underline: true, color: 'claude' }}
+                        >
+                          {p.name}
+                        </Text>
+                        <Text color="subtle">{p.scope}</Text>
+                        {note !== undefined && <Text color={dotColor}>· {note}</Text>}
+                      </Box>
                       {p.canToggle && alive && (
                         Svg ? (
                           <Button
@@ -427,16 +521,16 @@ export const register: Register = on => {
                           <Button
                             key={`t:${s.id}:${p.name}`}
                             plain
-                            label={isOn ? '━━● ON' : '●━━ OFF'}
+                            label={isOn ? '━━● ON ' : '●━━ OFF'}
                             dimColor={!isOn}
                             onPress={() => toggle($, s.id, p.name, isOn)}
                           />
                         )
                       )}
                     </Box>
-                    <Box display="none" hover={{ scope: tip, display: 'flex' }} paddingLeft={6}>
-                      <Text dimColor italic>
-                        {p.description ?? '설명을 만드는 중이에요…'}
+                    <Box display="none" hover={{ scope: tip, display: 'flex' }} paddingLeft={2}>
+                      <Text color="suggestion" italic>
+                        ↳ {p.description ?? '설명을 만드는 중이에요…'}
                       </Text>
                     </Box>
                   </Box>

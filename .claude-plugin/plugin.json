@@ -1,6 +1,6 @@
 {
   "name": "session-plugins",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "세션별로 켜진 플러그인을 한 패널에서 보여주고 세션마다 켜고 끕니다",
   "types": "./types/index.d.ts"
 }

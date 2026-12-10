@@ -13,6 +13,8 @@ export type PluginRow = {
 
 export type SessionRow = {
   id: string
+  /** 세션 제목 (사이드바에 보이는 이름). 모르면 없음 */
+  title?: string
   cwd: string
   plugins: PluginRow[]
   /** 마지막으로 살아있다고 알린 시각 (ms) */
