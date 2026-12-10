@@ -442,7 +442,14 @@ export const register: Register = on => {
         {list.map((s, i) => {
           const alive = now - s.seen < ALIVE_MS
           const isMe = s.id === me
-          const shown = s.plugins.filter(p => withDisabled || p.state !== 'disabled')
+          // 켜진 것을 먼저, 꺼진 것(설정·이 세션·실패)은 아래로. 각각 이름 ABC 순.
+          const shown = s.plugins
+            .filter(p => withDisabled || p.state !== 'disabled')
+            .sort(
+              (a, b) =>
+                Number(a.state !== 'enabled' || a.blocked) - Number(b.state !== 'enabled' || b.blocked) ||
+                a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }),
+            )
           const onCount = s.plugins.filter(p => p.state === 'enabled' && !p.blocked).length
           const name = s.title ?? folderName(s.cwd)
 

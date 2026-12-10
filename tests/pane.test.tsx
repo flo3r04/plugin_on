@@ -35,6 +35,8 @@ test('다른 세션이 남긴 기록과 이 세션의 플러그인을 모두 보
             value: [
               { name: 'superpowers', scope: 'user', state: 'enabled' },
               { name: 'design', scope: 'user', state: 'disabled' },
+              { name: 'Figma', scope: 'user', state: 'enabled' },
+              { name: 'context7', scope: 'user', state: 'enabled' },
             ],
             version: 1,
           },
@@ -77,6 +79,17 @@ test('다른 세션이 남긴 기록과 이 세션의 플러그인을 모두 보
     // 꺼진 플러그인은 기본으로 숨긴다
     expect(await ui.find({ type: 'Text', text: /design/ })).toBeFalsy()
     await ui.unmount()
+  }
+
+  // 꺼진 것도 보이게 하면: 켜진 것 ABC 순, 꺼진 것은 맨 아래
+  {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'toggle-disabled' })
+    await ui.unmount()
+    const shown = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const names = (await shown.findAll({ type: 'Text', text: /^(superpowers|design|Figma|context7)$/ })).map(t => t.text)
+    expect(names).toEqual(['context7', 'Figma', 'superpowers', 'design'])
+    await shown.unmount()
   }
 })
 
